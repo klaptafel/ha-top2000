@@ -1,0 +1,20 @@
+{
+    "config": {
+        "step": {
+            "user": {
+                "title": "Set up Top 2000",
+                "description": "Adds the sensor with the current Top 2000 chart position. There is nothing to configure."
+            }
+        },
+        "abort": {
+            "single_instance_allowed": "Top 2000 is already configured."
+        }
+    },
+    "entity": {
+        "sensor": {
+            "position": {
+                "name": "Position"
+            }
+        }
+    }
+}

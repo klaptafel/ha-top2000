@@ -1,0 +1,20 @@
+{
+    "config": {
+        "step": {
+            "user": {
+                "title": "Top 2000 instellen",
+                "description": "Voegt de sensor met de huidige Top 2000-chartpositie toe. Er is niets in te stellen."
+            }
+        },
+        "abort": {
+            "single_instance_allowed": "Top 2000 is al geconfigureerd."
+        }
+    },
+    "entity": {
+        "sensor": {
+            "position": {
+                "name": "Positie"
+            }
+        }
+    }
+}

@@ -1,0 +1,13 @@
+{
+    "domain": "top2000",
+    "name": "Top 2000",
+    "codeowners": ["@klaptafel"],
+    "config_flow": true,
+    "dependencies": ["http", "frontend"],
+    "documentation": "https://github.com/klaptafel/ha-top2000",
+    "integration_type": "service",
+    "iot_class": "cloud_polling",
+    "issue_tracker": "https://github.com/klaptafel/ha-top2000/issues",
+    "requirements": [],
+    "version": "0.1.0"
+}
