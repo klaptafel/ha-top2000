@@ -1,5 +1,6 @@
-"""Polls NPO Radio 2's live feed every 30s and combines it with top2k.nl's
-cached chart list + per-song detail to build the data the sensor exposes.
+"""Polls NPO Radio 2's live feed every 30s and combines it with NPO's own
+official broadcast schedule plus top2k.nl's per-song detail to build the
+data the sensor exposes.
 
 Uses HA's standard DataUpdateCoordinator, unlike ha-update-manager's own
 hand-rolled coordinator (which reacts to other entities' state_changed
@@ -10,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -18,7 +19,10 @@ from homeassistant.util import dt as dt_util
 
 from .api import LiveTrack, async_fetch_live_tracks
 from .chart_list import ChartListCache
-from .const import DOMAIN, UPDATE_INTERVAL
+from .const import DOMAIN, MAX_BROADCAST_DRIFT, UPDATE_INTERVAL
+from .schedule import ScheduleCache
+from .schedule_parser import ScheduleEntry
+from .schedule_sync import calibrate_offset, current_entry_index
 from .song_detail import SongDetailCache
 from .trend import compute_trend
 
@@ -26,10 +30,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # How many previous/upcoming songs the sensor always carries in its
 # attributes; the card's own previous_count/next_count settings just
-# slice these lists, so they can never ask for more than this. NPO's live
-# feed only ever remembers the last 3 track plays (current + 2 previous);
-# beyond that, previous songs fall back to the same position-arithmetic
-# top2k.nl lookup used for upcoming songs (see _previous_songs).
+# slice these lists, so they can never ask for more than this.
 MAX_PREVIOUS_SONGS = 20
 MAX_NEXT_SONGS = 20
 
@@ -73,6 +74,14 @@ class Top2000Coordinator(DataUpdateCoordinator[Top2000Data | None]):
         super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=UPDATE_INTERVAL)
         self._chart_cache = ChartListCache(hass)
         self._song_detail_cache = SongDetailCache(hass)
+        self._schedule_cache = ScheduleCache(hass)
+        # How far ahead/behind its own official schedule the broadcast is
+        # currently running, see schedule_sync.calibrate_offset. Starts at
+        # zero (assume on-schedule) until the first live reading calibrates
+        # it, and persists unchanged across polls where the live feed
+        # doesn't offer a fresh, plausible reading, so a frozen live feed
+        # can't stall the countdown itself.
+        self._broadcast_offset = timedelta()
 
     async def _async_update_data(self) -> Top2000Data | None:
         try:
@@ -86,14 +95,25 @@ class Top2000Coordinator(DataUpdateCoordinator[Top2000Data | None]):
         if not tracks:
             return None
 
-        # Best-effort: a stale/unreachable top2k.nl only degrades the
-        # "year"/trend fields and the upcoming-songs list, it never takes
-        # the live position/cover/current+previous-song data down with it.
+        # Best-effort: a stale/unreachable top2k.nl or NPO schedule fetch
+        # only degrades the "year"/trend fields (or, before the schedule's
+        # very first successful fetch, leaves the sensor unavailable a poll
+        # or two longer); it never takes the live feed itself down with it.
         await self._chart_cache.async_ensure_fresh()
-        current_year = dt_util.now().year
+        await self._schedule_cache.async_ensure_fresh()
+        schedule = self._schedule_cache.sorted_by_broadcast_time
+        if not schedule:
+            return None
 
-        current = tracks[0]
+        self._recalibrate_offset(tracks[0])
+        index = current_entry_index(schedule, self._broadcast_offset, dt_util.utcnow())
+        if index is None:
+            return None
+
+        current_year = dt_util.now().year
+        current = schedule[index]
         year, last_position, trend, trend_delta = await self._enrich(current.position, current_year)
+        next_entry = schedule[index + 1] if index + 1 < len(schedule) else None
         return Top2000Data(
             position=current.position,
             title=current.title,
@@ -103,13 +123,57 @@ class Top2000Coordinator(DataUpdateCoordinator[Top2000Data | None]):
             last_position=last_position,
             trend=trend,
             trend_delta=trend_delta,
-            from_dt=current.from_dt,
-            until_dt=current.until_dt,
-            previous_songs=await self._previous_songs(tracks, current_year),
-            next_songs=await self._next_songs(current.position, current_year),
+            from_dt=current.broadcast_at + self._broadcast_offset,
+            until_dt=(next_entry.broadcast_at if next_entry else current.broadcast_at) + self._broadcast_offset,
+            previous_songs=await self._songs_from_schedule(schedule, index, -1, current_year),
+            next_songs=await self._songs_from_schedule(schedule, index, 1, current_year),
             songs_remaining=current.position,
-            total_songs=self._chart_cache.total,
+            total_songs=self._schedule_cache.total,
         )
+
+    def _recalibrate_offset(self, latest: LiveTrack) -> None:
+        """Re-measure the broadcast's drift from schedule using the live
+        feed's own report of what it thinks is currently playing. Looked up
+        every poll (even while the live feed is frozen on the same stale
+        reading) so the offset relaxes back towards zero drift on its own
+        the moment NPO's live feed starts reporting fresh data again."""
+        scheduled = self._schedule_cache.get(latest.position)
+        if scheduled is None:
+            return
+        self._broadcast_offset = calibrate_offset(
+            live_from=latest.from_dt,
+            scheduled_at=scheduled.broadcast_at,
+            previous_offset=self._broadcast_offset,
+            max_drift=MAX_BROADCAST_DRIFT,
+        )
+
+    async def _songs_from_schedule(
+        self, schedule: list[ScheduleEntry], index: int, step: int, current_year: int
+    ) -> list[SongInfo]:
+        """Walks the schedule outward from `index` (step=-1 for previous,
+        step=+1 for next), closest song first. Unlike the live feed (which
+        only ever remembers the last 3 track plays), the schedule covers
+        every position, so previous and next songs are both plain schedule
+        lookups now, no position-arithmetic fallback needed."""
+        limit = MAX_PREVIOUS_SONGS if step < 0 else MAX_NEXT_SONGS
+        songs = []
+        i = index + step
+        while 0 <= i < len(schedule) and len(songs) < limit:
+            entry = schedule[i]
+            year, last_position, trend, trend_delta = await self._enrich(entry.position, current_year)
+            songs.append(
+                SongInfo(
+                    position=entry.position,
+                    title=entry.title,
+                    artist=entry.artist,
+                    year=year,
+                    last_position=last_position,
+                    trend=trend,
+                    trend_delta=trend_delta,
+                )
+            )
+            i += step
+        return songs
 
     async def _enrich(self, position: int, current_year: int) -> tuple[int | None, int | None, str | None, int | None]:
         """year, last_position, trend, trend_delta for one position, via
@@ -124,78 +188,3 @@ class Top2000Coordinator(DataUpdateCoordinator[Top2000Data | None]):
             return entry.year, None, None, None
         trend, trend_delta = compute_trend(position, detail.rankings, current_year)
         return detail.year, detail.rankings.get(current_year - 1), trend, trend_delta
-
-    async def _previous_songs(self, tracks: list[LiveTrack], current_year: int) -> list[SongInfo]:
-        """Title/artist straight from the live feed (authoritative,
-        realtime) for whichever previous tracks it still remembers (up to
-        2, that's all NPO's feed ever returns); year/trend enriched via
-        top2k.nl's per-song detail, same as every other displayed song.
-        Beyond that, falls back to the same position-arithmetic top2k.nl
-        lookup _next_songs uses, assuming strictly sequential play."""
-        songs = []
-        for track in tracks[1 : 1 + MAX_PREVIOUS_SONGS]:
-            year, last_position, trend, trend_delta = await self._enrich(track.position, current_year)
-            songs.append(
-                SongInfo(
-                    position=track.position,
-                    title=track.title,
-                    artist=track.artist,
-                    year=year,
-                    last_position=last_position,
-                    trend=trend,
-                    trend_delta=trend_delta,
-                )
-            )
-
-        last_known_position = songs[-1].position if songs else tracks[0].position
-        offset = 1
-        # A single unparsable row in the chart list shouldn't truncate the
-        # rest of the list (same tolerance as _next_songs' own "continue");
-        # the offset bound just keeps this from looping forever if the
-        # cache is mostly empty.
-        while len(songs) < MAX_PREVIOUS_SONGS and offset <= MAX_PREVIOUS_SONGS * 10:
-            position = last_known_position + offset
-            offset += 1
-            entry = self._chart_cache.get(position)
-            if entry is None:
-                continue
-            year, last_position, trend, trend_delta = await self._enrich(position, current_year)
-            songs.append(
-                SongInfo(
-                    position=position,
-                    title=entry.title,
-                    artist=entry.artist,
-                    year=year,
-                    last_position=last_position,
-                    trend=trend,
-                    trend_delta=trend_delta,
-                )
-            )
-        return songs
-
-    async def _next_songs(self, current_position: int, current_year: int) -> list[SongInfo]:
-        """Nothing in NPO's own feed looks ahead at all: every upcoming
-        song comes entirely from the cached chart list + per-song detail,
-        assuming the countdown plays strictly in descending order (verified
-        earlier against a live position snapshot)."""
-        songs = []
-        for offset in range(1, MAX_NEXT_SONGS + 1):
-            position = current_position - offset
-            if position < 1:
-                break
-            entry = self._chart_cache.get(position)
-            if entry is None:
-                continue
-            year, last_position, trend, trend_delta = await self._enrich(position, current_year)
-            songs.append(
-                SongInfo(
-                    position=position,
-                    title=entry.title,
-                    artist=entry.artist,
-                    year=year,
-                    last_position=last_position,
-                    trend=trend,
-                    trend_delta=trend_delta,
-                )
-            )
-        return songs
