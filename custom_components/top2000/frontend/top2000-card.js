@@ -15,10 +15,16 @@ const CARD_CSS = `
   ha-card > .list { margin-left: calc(-1 * var(--ha-card-border-width, 1px)); margin-right: calc(-1 * var(--ha-card-border-width, 1px)); }
   .split-wrapper { display: flex; flex-direction: column; gap: 8px; }
   .row { display: flex; align-items: center; padding: 10px; gap: 10px; }
-  .row.current { background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.1); }
+  /* The red block around the current song, the same as in the Top 2000 app.
+     Fixed colors: the text on it is always white, whatever the theme. */
+  :host { --top2000-red: #CF1322; }
+  :host(.dark) { --top2000-red: #A5121F; }
+  .row.current { background: var(--top2000-red); margin: 4px; padding: 10px 6px; border-radius: max(0px, calc(var(--ha-card-border-radius, 12px) - 4px)); }
+  ha-card.current { background: var(--top2000-red); border-color: var(--top2000-red); }
+  ha-card.current > .row { margin: 0; padding: 10px; border-radius: 0; }
   /* Hero variant for the current song: cover art large and on top, text
      centered below it, instead of the compact side-by-side row. */
-  .row.vertical { flex-direction: column; align-items: center; text-align: center; padding: 16px; gap: 10px; }
+  .row.vertical, ha-card.current > .row.vertical { flex-direction: column; align-items: center; text-align: center; padding: 16px; gap: 10px; }
   .row.vertical .cover-wrap, .row.vertical .position-wrap { width: 120px; height: 120px; border-radius: 12px; }
   .row.vertical .position-num { font-size: var(--ha-font-size-xl, 28px); }
   .row.vertical .content { text-align: center; width: 100%; }
@@ -26,21 +32,30 @@ const CARD_CSS = `
   .row.vertical .title { font-size: var(--ha-font-size-l, 18px); }
   /* 36px + 24px glyph match ha-tile-icon's --tile-icon-size/--mdc-icon-size exactly. */
   .position-wrap { flex-shrink: 0; width: 36px; height: 36px; border-radius: 6px; display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
-  .position-bg { position: absolute; inset: 0; border-radius: 6px; opacity: .15; }
+  .position-bg { position: absolute; inset: 0; border-radius: 6px; opacity: .15; background: var(--secondary-text-color); }
   .position-num { position: relative; font-size: var(--ha-font-size-xs, 10px); font-weight: var(--ha-font-weight-bold, 700); color: var(--primary-text-color); }
   .cover-wrap { flex-shrink: 0; width: 36px; height: 36px; border-radius: 6px; overflow: hidden; }
   .cover { width: 100%; height: 100%; object-fit: cover; }
   .pill-row { display: flex; align-items: center; gap: 6px; }
   .content { flex: 1; min-width: 0; }
-  /* Matches ha-tile-info's --tile-info-primary-*/--tile-info-secondary-* tokens, same as package-tracker-card.js's .name/.line1. */
+  /* Matches ha-tile-info's primary and secondary text tokens. */
   .title { font-size: var(--ha-font-size-m, 14px); font-weight: var(--ha-font-weight-medium, 500); color: var(--primary-text-color); line-height: var(--ha-line-height-condensed, 1.2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .subtitle { font-size: var(--ha-font-size-s, 12px); font-weight: var(--ha-font-weight-normal, 400); color: var(--secondary-text-color); line-height: var(--ha-line-height-condensed, 1.2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .trend { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; padding: 2px 8px; border-radius: 999px; font-size: var(--ha-font-size-xs, 11px); font-weight: var(--ha-font-weight-bold, 700); }
   .trend.up { background: rgba(var(--rgb-success-color, 67, 160, 71), 0.15); color: var(--success-color, #43A047); }
   .trend.down { background: rgba(var(--rgb-error-color, 219, 68, 55), 0.15); color: var(--error-color, #db4437); }
-  .trend.same { background: var(--disabled-color, #9E9E9E); opacity: .15; color: var(--secondary-text-color); }
+  .trend.same { background: rgba(var(--rgb-secondary-text-color, 114, 114, 114), 0.15); color: var(--secondary-text-color); }
   .trend.new { background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.15); color: var(--primary-color); }
   .trend.position { background: rgba(var(--rgb-primary-text-color, 0, 0, 0), 0.1); color: var(--primary-text-color); }
+  /* On the red: white text, and white pills with colors that suit white. */
+  .row.current .title, .row.current .subtitle, .row.current .position-num { color: #fff; }
+  .row.current .position-bg { background: #fff; opacity: .2; }
+  .row.current .trend { background: #fff; }
+  .row.current .trend.up { color: #256B2A; }
+  .row.current .trend.down { color: #97190E; }
+  .row.current .trend.same { color: #5C5C5C; }
+  .row.current .trend.new { color: #03617F; }
+  .row.current .trend.position { color: #141414; }
   .empty { padding: 28px 16px; text-align: center; color: var(--secondary-text-color); font-size: var(--ha-font-size-s, 12px); }
 `;
 
@@ -80,7 +95,6 @@ function renderSongRow(song, { isCurrent, showYear, showTrend, currentLayout }) 
   } else {
     const posWrap = mk('div', 'position-wrap');
     const posBg = mk('div', 'position-bg');
-    posBg.style.background = isCurrent ? 'var(--primary-color)' : 'var(--secondary-text-color)';
     posWrap.appendChild(posBg);
     posWrap.appendChild(mk('div', 'position-num', String(song.position)));
     row.appendChild(posWrap);
@@ -161,6 +175,7 @@ class Top2000Card extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    this.classList.toggle('dark', hass.themes?.darkMode === true);
     const entityId = this._config?.entity || this._autoDetectEntity(hass);
     const state = entityId ? hass.states[entityId] : undefined;
     const json = state ? JSON.stringify([state.state, state.attributes]) : null;
@@ -221,6 +236,7 @@ class Top2000Card extends HTMLElement {
       const wrapper = mk('div', 'split-wrapper');
       for (const { song, opts } of rows) {
         const rowCard = document.createElement('ha-card');
+        if (opts.isCurrent) rowCard.className = 'current';
         rowCard.appendChild(renderSongRow(song, opts));
         wrapper.appendChild(rowCard);
       }
