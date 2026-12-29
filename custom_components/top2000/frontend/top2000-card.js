@@ -15,16 +15,15 @@ const CARD_CSS = `
   ha-card > .list { margin-left: calc(-1 * var(--ha-card-border-width, 1px)); margin-right: calc(-1 * var(--ha-card-border-width, 1px)); }
   .split-wrapper { display: flex; flex-direction: column; gap: 8px; }
   .row { display: flex; align-items: center; padding: 10px; gap: 10px; }
-  /* The red block around the current song, the same as in the Top 2000 app.
+  /* The current song's row in the red of the Top 2000 app.
      Fixed colors: the text on it is always white, whatever the theme. */
   :host { --top2000-red: #CF1322; }
   :host(.dark) { --top2000-red: #A5121F; }
-  .row.current { background: var(--top2000-red); margin: 4px; padding: 10px 6px; border-radius: max(0px, calc(var(--ha-card-border-radius, 12px) - 4px)); }
+  .row.current { background: var(--top2000-red); }
   ha-card.current { background: var(--top2000-red); border-color: var(--top2000-red); }
-  ha-card.current > .row { margin: 0; padding: 10px; border-radius: 0; }
   /* Hero variant for the current song: cover art large and on top, text
      centered below it, instead of the compact side-by-side row. */
-  .row.vertical, ha-card.current > .row.vertical { flex-direction: column; align-items: center; text-align: center; padding: 16px; gap: 10px; }
+  .row.vertical { flex-direction: column; align-items: center; text-align: center; padding: 16px; gap: 10px; }
   .row.vertical .cover-wrap, .row.vertical .position-wrap { width: 120px; height: 120px; border-radius: 12px; }
   .row.vertical .position-num { font-size: var(--ha-font-size-xl, 28px); }
   .row.vertical .content { text-align: center; width: 100%; }

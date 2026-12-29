@@ -20,7 +20,7 @@ the card counts down the days to the next edition.
   configuration needed, state is the current chart position so Home
   Assistant draws a history graph of the countdown automatically.
 - **Companion dashboard card**: previous/current/next songs in a short,
-  tile-styled list, the current song as a red block with its cover art,
+  tile-styled list, the current song's row in red with its cover art,
   stijger/daler trend on every row.
 - **Configurable in the editor**: how many previous/next songs to show,
   whether to show year, trend, hour labels and DJs, reversed row order, one card or split
