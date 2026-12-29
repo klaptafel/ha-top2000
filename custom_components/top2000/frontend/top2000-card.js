@@ -56,6 +56,19 @@ const CARD_CSS = `
   .row.current .trend.same { color: #5C5C5C; }
   .row.current .trend.new { color: #03617F; }
   .row.current .trend.position { color: #141414; }
+  /* The first song of a new hour: the time in red above the position, like a calendar leaf. */
+  .position-wrap.new-hour { flex-direction: column; }
+  .hour { position: relative; width: 100%; height: 40%; display: flex; align-items: center; justify-content: center; background: var(--top2000-red); color: #fff; font-size: 9px; font-weight: var(--ha-font-weight-bold, 700); line-height: 1; }
+  .new-hour .position-num { flex: 1; display: flex; align-items: center; line-height: 1; }
+  .row.current .hour { background: #fff; color: var(--top2000-red); }
+  .row.vertical .hour { font-size: var(--ha-font-size-l, 18px); }
+  .dj { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 10px 10px 2px; font-size: var(--ha-font-size-s, 12px); line-height: var(--ha-line-height-condensed, 1.2); }
+  .split-wrapper > .dj { padding: 4px 10px 0; }
+  .dj-name { min-width: 0; font-weight: var(--ha-font-weight-medium, 500); color: var(--primary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dj-time { flex-shrink: 0; color: var(--secondary-text-color); }
+  .countdown { padding: 20px 16px; text-align: center; color: #fff; }
+  .countdown-days { font-size: var(--ha-font-size-2xl, 24px); font-weight: 800; font-style: italic; line-height: var(--ha-line-height-condensed, 1.2); }
+  .countdown-start { margin-top: 4px; font-size: var(--ha-font-size-s, 12px); }
   .empty { padding: 28px 16px; text-align: center; color: var(--secondary-text-color); font-size: var(--ha-font-size-s, 12px); }
 `;
 
@@ -81,7 +94,41 @@ function mk(tag, cls, text) {
 const TREND_CLASS = { stijger: 'up', daler: 'down', gelijk: 'same', nieuw: 'new', terug: 'new' };
 const TREND_LABEL = { stijger: '▲', daler: '▼', gelijk: '=', nieuw: 'NIEUW', terug: 'TERUG' };
 
-function renderSongRow(song, { isCurrent, showYear, showTrend, currentLayout }) {
+// The date in the Netherlands, wherever the dashboard is being viewed.
+function amsterdamDate(now) {
+  const parts = {};
+  for (const { type, value } of new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Amsterdam', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(now)) parts[type] = Number(value);
+  return parts;
+}
+
+// Nights until the next Top 2000. Zero while it should be on air.
+function daysToGo(now = new Date()) {
+  const { year, month, day } = amsterdamDate(now);
+  if (month === 12 && day >= 25) return 0;
+  return Math.round((Date.UTC(year, 11, 25) - Date.UTC(year, month - 1, day)) / 86400000);
+}
+
+function renderCountdown(days) {
+  const card = mk('ha-card', 'current');
+  const block = mk('div', 'countdown');
+  block.appendChild(mk('div', 'countdown-days', days === 1 ? 'Nog 1 dag...' : `Nog ${days} dagen...`));
+  block.appendChild(mk('div', 'countdown-start', 'De Top 2000 begint op 25 december'));
+  card.appendChild(block);
+  return card;
+}
+
+function amsterdamTime(iso) {
+  return new Date(iso).toLocaleTimeString('nl-NL', { timeZone: 'Europe/Amsterdam', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+}
+
+function renderDJ(block) {
+  const line = mk('div', 'dj');
+  line.appendChild(mk('span', 'dj-name', block.presenter));
+  line.appendChild(mk('span', 'dj-time', `${amsterdamTime(block.start)} tot ${amsterdamTime(block.end)}`));
+  return line;
+}
+
+function renderSongRow(song, { isCurrent, showYear, showTrend, showHour, currentLayout }) {
   const vertical = isCurrent && currentLayout === 'vertical';
   const row = mk('div', 'row' + (isCurrent ? ' current' : '') + (vertical ? ' vertical' : ''));
 
@@ -96,6 +143,10 @@ function renderSongRow(song, { isCurrent, showYear, showTrend, currentLayout }) 
     const posWrap = mk('div', 'position-wrap');
     const posBg = mk('div', 'position-bg');
     posWrap.appendChild(posBg);
+    if (showHour && song.new_hour != null) {
+      posWrap.classList.add('new-hour');
+      posWrap.appendChild(mk('div', 'hour', `${String(song.new_hour).padStart(2, '0')}:00`));
+    }
     posWrap.appendChild(mk('div', 'position-num', String(song.position)));
     row.appendChild(posWrap);
   }
@@ -149,6 +200,8 @@ function mergeWithDefaults(config) {
     next_count: config?.next_count ?? 5,
     show_year: config?.show_year !== false,
     show_trend: config?.show_trend !== false,
+    show_hour: config?.show_hour !== false,
+    show_dj: config?.show_dj !== false,
     reverse_order: config?.reverse_order === true,
     layout: config?.layout === 'split' ? 'split' : 'single',
     current_layout: config?.current_layout === 'vertical' ? 'vertical' : 'horizontal',
@@ -178,7 +231,8 @@ class Top2000Card extends HTMLElement {
     this.classList.toggle('dark', hass.themes?.darkMode === true);
     const entityId = this._config?.entity || this._autoDetectEntity(hass);
     const state = entityId ? hass.states[entityId] : undefined;
-    const json = state ? JSON.stringify([state.state, state.attributes]) : null;
+    // With the day count, so the countdown also moves on while nothing else changes.
+    const json = JSON.stringify([state?.state, state?.attributes, daysToGo()]);
     if (json === this._lastStateJson) return;
     this._lastStateJson = json;
     this._state = state;
@@ -194,19 +248,24 @@ class Top2000Card extends HTMLElement {
   _render() {
     this._root.innerHTML = '';
 
+    if (!this._hass) return;
+
     const state = this._state;
     if (!state || state.state === 'unavailable' || state.state === 'unknown') {
+      const days = daysToGo();
+      if (days > 0) {
+        this._root.appendChild(renderCountdown(days));
+        return;
+      }
       const card = document.createElement('ha-card');
-      const list = mk('div', 'list');
-      list.appendChild(mk('div', 'empty', 'Top 2000 speelt nu niet'));
-      card.appendChild(list);
+      card.appendChild(mk('div', 'empty', state ? 'De Top 2000 is nu even niet beschikbaar' : 'Geen Top 2000-sensor gevonden'));
       this._root.appendChild(card);
       return;
     }
 
     const attrs = state.attributes;
-    const { previous_count, next_count, show_year, show_trend, reverse_order, layout, current_layout } = this._config;
-    const rowOpts = { showYear: show_year, showTrend: show_trend };
+    const { previous_count, next_count, show_year, show_trend, show_hour, show_dj, reverse_order, layout, current_layout } = this._config;
+    const rowOpts = { showYear: show_year, showTrend: show_trend, showHour: show_hour };
 
     const nextSlice = (attrs.next_songs || []).slice(0, next_count).slice().reverse();
     const previousSlice = (attrs.previous_songs || []).slice(0, previous_count);
@@ -224,6 +283,7 @@ class Top2000Card extends HTMLElement {
           year: attrs.year,
           trend: attrs.trend,
           trend_delta: attrs.trend_delta,
+          new_hour: attrs.new_hour,
           cover_url: attrs.entity_picture,
         },
         opts: { ...rowOpts, isCurrent: true, currentLayout: current_layout },
@@ -232,9 +292,21 @@ class Top2000Card extends HTMLElement {
     ];
     if (reverse_order) rows = rows.slice().reverse();
 
+    // A line with the DJ above each block, whichever way the list runs.
+    const djBlocks = show_dj ? attrs.dj_blocks || [] : [];
+    let shownBlock;
+    const djLine = (song) => {
+      const block = djBlocks.find((b) => b.first >= song.position && song.position >= b.last);
+      const isNew = block && block !== shownBlock;
+      shownBlock = block;
+      return isNew ? renderDJ(block) : null;
+    };
+
     if (layout === 'split') {
       const wrapper = mk('div', 'split-wrapper');
       for (const { song, opts } of rows) {
+        const dj = djLine(song);
+        if (dj) wrapper.appendChild(dj);
         const rowCard = document.createElement('ha-card');
         if (opts.isCurrent) rowCard.className = 'current';
         rowCard.appendChild(renderSongRow(song, opts));
@@ -245,6 +317,8 @@ class Top2000Card extends HTMLElement {
       const card = document.createElement('ha-card');
       const list = mk('div', 'list');
       for (const { song, opts } of rows) {
+        const dj = djLine(song);
+        if (dj) list.appendChild(dj);
         list.appendChild(renderSongRow(song, opts));
       }
       card.appendChild(list);
@@ -426,6 +500,14 @@ class Top2000CardEditor extends HTMLElement {
       this._mkToggleRow('Stijger/daler tonen', c.show_trend !== false, null, (val) =>
         this._fire({ ...c, show_trend: val })
       )
+    );
+    showGroup.appendChild(
+      this._mkToggleRow('Uurlabels tonen', c.show_hour !== false, 'Bij het eerste nummer van een nieuw uur', (val) =>
+        this._fire({ ...c, show_hour: val })
+      )
+    );
+    showGroup.appendChild(
+      this._mkToggleRow('Dj tonen', c.show_dj !== false, null, (val) => this._fire({ ...c, show_dj: val }))
     );
     this._root.appendChild(showGroup);
   }

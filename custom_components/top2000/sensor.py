@@ -31,6 +31,7 @@ def _song_dict(song: SongInfo) -> dict[str, Any]:
         "last_position": song.last_position,
         "trend": song.trend,
         "trend_delta": song.trend_delta,
+        "new_hour": song.new_hour,
     }
 
 
@@ -85,4 +86,16 @@ class Top2000Sensor(CoordinatorEntity[Top2000Coordinator], SensorEntity):
             "next_songs": [_song_dict(s) for s in data.next_songs],
             "songs_remaining": data.songs_remaining,
             "total_songs": data.total_songs or None,
+            "presenter": data.presenter,
+            "new_hour": data.new_hour,
+            "dj_blocks": [
+                {
+                    "presenter": span.block.presenter,
+                    "start": span.block.start.isoformat(),
+                    "end": span.block.end.isoformat(),
+                    "first": span.first,
+                    "last": span.last,
+                }
+                for span in data.dj_blocks
+            ],
         }

@@ -3,7 +3,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "top2000"))
 
-from schedule_parser import parse_schedule  # noqa: E402
+from schedule_parser import clean_title, parse_schedule  # noqa: E402
 
 # Shape confirmed live against
 # https://www.nporadio2.nl/api/charts/npo-radio-2-top-2000-van-2026-12-25,
@@ -57,3 +57,9 @@ def test_entry_missing_track_title_is_skipped():
 
 def test_no_positions_key_returns_empty():
     assert parse_schedule({}) == {}
+
+
+def test_drops_the_album_version_label_only():
+    assert clean_title("Child In Time (Albumversie)") == "Child In Time"
+    assert clean_title("Tubular Bells (Part 1 Albumversie)") == "Tubular Bells (Part 1)"
+    assert clean_title("Aan De Kust (Live)") == "Aan De Kust (Live)"

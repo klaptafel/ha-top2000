@@ -11,18 +11,20 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import LiveTrack, async_fetch_live_tracks
+from .api import async_fetch_live_tracks
 from .chart_list import ChartListCache
-from .const import DOMAIN, MAX_BROADCAST_DRIFT, UPDATE_INTERVAL
+from .const import DOMAIN, UPDATE_INTERVAL
+from .dj_schedule import DJBlock
+from .djs import DJCache
 from .schedule import ScheduleCache
 from .schedule_parser import ScheduleEntry
-from .schedule_sync import calibrate_offset, current_entry_index
+from .schedule_sync import BroadcastClock, edition_year, is_broadcast_season
 from .song_detail import SongDetailCache
 from .trend import compute_trend
 
@@ -49,6 +51,17 @@ class SongInfo:
     last_position: int | None = None
     trend: str | None = None
     trend_delta: int | None = None
+    # Set on the first song of a new hour.
+    new_hour: int | None = None
+
+
+@dataclass
+class DJSpan:
+    """One DJ's block, and which of the displayed positions fall in it."""
+
+    block: DJBlock
+    first: int
+    last: int
 
 
 @dataclass
@@ -67,6 +80,9 @@ class Top2000Data:
     next_songs: list[SongInfo]
     songs_remaining: int
     total_songs: int
+    presenter: str | None
+    new_hour: int | None
+    dj_blocks: list[DJSpan]
 
 
 class Top2000Coordinator(DataUpdateCoordinator[Top2000Data | None]):
@@ -75,77 +91,86 @@ class Top2000Coordinator(DataUpdateCoordinator[Top2000Data | None]):
         self._chart_cache = ChartListCache(hass)
         self._song_detail_cache = SongDetailCache(hass)
         self._schedule_cache = ScheduleCache(hass)
-        # How far ahead/behind its own official schedule the broadcast is
-        # currently running, see schedule_sync.calibrate_offset. Starts at
-        # zero (assume on-schedule) until the first live reading calibrates
-        # it, and persists unchanged across polls where the live feed
-        # doesn't offer a fresh, plausible reading, so a frozen live feed
-        # can't stall the countdown itself.
-        self._broadcast_offset = timedelta()
+        self._dj_cache = DJCache(hass)
+        self._clock = BroadcastClock()
+        self._live_feed_ok = True
 
     async def _async_update_data(self) -> Top2000Data | None:
-        try:
-            tracks = await async_fetch_live_tracks(self.hass)
-        except Exception as err:
-            raise UpdateFailed(f"Could not reach NPO Radio 2's live feed: {err}") from err
-
-        # Empty list = Top 2000 just isn't the chart airing right now,
-        # the normal state 51 weeks a year, not a fetch failure, so the
-        # entity should go quietly unavailable rather than log an error.
-        if not tracks:
+        now = dt_util.utcnow()
+        # Off air is the normal state 51 weeks a year, not a failure, so the
+        # entity goes quietly unavailable rather than log an error.
+        if not is_broadcast_season(now):
             return None
 
-        # Best-effort: a stale/unreachable top2k.nl or NPO schedule fetch
-        # only degrades the "year"/trend fields (or, before the schedule's
-        # very first successful fetch, leaves the sensor unavailable a poll
-        # or two longer); it never takes the live feed itself down with it.
-        await self._chart_cache.async_ensure_fresh()
-        await self._schedule_cache.async_ensure_fresh()
+        year = edition_year(now)
+        await self._schedule_cache.async_ensure_fresh(year)
         schedule = self._schedule_cache.sorted_by_broadcast_time
         if not schedule:
+            raise UpdateFailed("NPO Radio 2's broadcast schedule is not available")
+        self._clock.set_schedule(schedule)
+        if self._clock.current_index(now) is None:
             return None
 
-        self._recalibrate_offset(tracks[0])
-        index = current_entry_index(schedule, self._broadcast_offset, dt_util.utcnow())
+        await self._async_calibrate()
+        index = self._clock.current_index(now)
         if index is None:
             return None
 
-        current_year = dt_util.now().year
+        # Best-effort: without these only the year, trend or DJ is missing.
+        await self._chart_cache.async_ensure_fresh(year)
+        await self._dj_cache.async_ensure_fresh(year)
+
         current = schedule[index]
-        year, last_position, trend, trend_delta = await self._enrich(current.position, current_year)
-        next_entry = schedule[index + 1] if index + 1 < len(schedule) else None
+        song_year, last_position, trend, trend_delta = await self._enrich(current.position, year)
+        previous_songs = await self._songs_from_schedule(schedule, index, -1, year)
+        next_songs = await self._songs_from_schedule(schedule, index, 1, year)
+        dj = self._dj_cache.at(self._clock.expected_start(index))
         return Top2000Data(
             position=current.position,
             title=current.title,
             artist=current.artist,
-            year=year,
-            cover_url=current.cover_url,
+            year=song_year,
+            cover_url=current.cover_url or await self._fallback_cover(current.position),
             last_position=last_position,
             trend=trend,
             trend_delta=trend_delta,
-            from_dt=current.broadcast_at + self._broadcast_offset,
-            until_dt=(next_entry.broadcast_at if next_entry else current.broadcast_at) + self._broadcast_offset,
-            previous_songs=await self._songs_from_schedule(schedule, index, -1, current_year),
-            next_songs=await self._songs_from_schedule(schedule, index, 1, current_year),
+            from_dt=self._clock.expected_start(index),
+            until_dt=self._clock.until(index),
+            previous_songs=previous_songs,
+            next_songs=next_songs,
             songs_remaining=current.position,
             total_songs=self._schedule_cache.total,
+            presenter=dj.presenter if dj else None,
+            new_hour=self._clock.new_hour(index),
+            dj_blocks=self._dj_spans(schedule, index - len(previous_songs), index + len(next_songs)),
         )
 
-    def _recalibrate_offset(self, latest: LiveTrack) -> None:
-        """Re-measure the broadcast's drift from schedule using the live
-        feed's own report of what it thinks is currently playing. Looked up
-        every poll (even while the live feed is frozen on the same stale
-        reading) so the offset relaxes back towards zero drift on its own
-        the moment NPO's live feed starts reporting fresh data again."""
-        scheduled = self._schedule_cache.get(latest.position)
-        if scheduled is None:
+    async def _async_calibrate(self) -> None:
+        """An outage of the live feed is no reason to stop: the schedule and
+        the last measured offset carry on."""
+        try:
+            tracks = await async_fetch_live_tracks(self.hass)
+        except Exception as err:  # noqa: BLE001 see above
+            if self._live_feed_ok:
+                _LOGGER.warning("Could not reach NPO Radio 2's live feed, continuing on the schedule: %s", err)
+            self._live_feed_ok = False
             return
-        self._broadcast_offset = calibrate_offset(
-            live_from=latest.from_dt,
-            scheduled_at=scheduled.broadcast_at,
-            previous_offset=self._broadcast_offset,
-            max_drift=MAX_BROADCAST_DRIFT,
-        )
+        self._live_feed_ok = True
+        self._clock.calibrate(tracks)
+
+    def _dj_spans(self, schedule: list[ScheduleEntry], first: int, last: int) -> list[DJSpan]:
+        """In order of broadcast. Songs without a known DJ are in no span."""
+        spans: list[DJSpan] = []
+        for i in range(first, last + 1):
+            block = self._dj_cache.at(self._clock.expected_start(i))
+            if block is None:
+                continue
+            position = schedule[i].position
+            if spans and spans[-1].block == block:
+                spans[-1].last = position
+            else:
+                spans.append(DJSpan(block, position, position))
+        return spans
 
     async def _songs_from_schedule(
         self, schedule: list[ScheduleEntry], index: int, step: int, current_year: int
@@ -170,10 +195,18 @@ class Top2000Coordinator(DataUpdateCoordinator[Top2000Data | None]):
                     last_position=last_position,
                     trend=trend,
                     trend_delta=trend_delta,
+                    new_hour=self._clock.new_hour(i),
                 )
             )
             i += step
         return songs
+
+    async def _fallback_cover(self, position: int) -> str | None:
+        """NPO has no cover for some songs, top2k.nl usually does. Already
+        cached by _enrich, so this costs no extra request."""
+        entry = self._chart_cache.get(position)
+        detail = await self._song_detail_cache.async_get(entry.song_id) if entry else None
+        return detail.cover_url if detail else None
 
     async def _enrich(self, position: int, current_year: int) -> tuple[int | None, int | None, str | None, int | None]:
         """year, last_position, trend, trend_delta for one position, via

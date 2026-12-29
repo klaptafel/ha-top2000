@@ -51,9 +51,8 @@ class ChartListCache:
     def get(self, position: int) -> ChartEntry | None:
         return self._entries.get(position)
 
-    async def async_ensure_fresh(self) -> None:
+    async def async_ensure_fresh(self, current_year: int) -> None:
         now = dt_util.utcnow()
-        current_year = dt_util.now().year
         if (
             self._fetched_at is not None
             and self._fetched_year == current_year

@@ -11,7 +11,8 @@ Assistant dashboard, with a small tile-styled card around the song that's
 playing right now.
 
 Only has data during the actual Top 2000 broadcast (25-31 December). The
-rest of the year the sensor is simply `unavailable`.
+rest of the year the sensor is simply `unavailable`, nothing is fetched, and
+the card counts down the days to the next edition.
 
 ## Features
 
@@ -22,7 +23,7 @@ rest of the year the sensor is simply `unavailable`.
   tile-styled list, the current song as a red block with its cover art,
   stijger/daler trend on every row.
 - **Configurable in the editor**: how many previous/next songs to show,
-  whether to show year and trend, reversed row order, one card or split
+  whether to show year, trend, hour labels and DJs, reversed row order, one card or split
   cards per row, and a compact or featured (large cover) look for the
   current song.
 
@@ -59,6 +60,9 @@ week automatically). Attributes:
 | `from`, `until` | Start/end time of the currently playing song. |
 | `previous_songs` | Up to 20 already-played songs, most recent first, each with its own `trend`. |
 | `next_songs` | Up to 20 upcoming songs, closest first, each with its own `trend`. |
+| `presenter` | The DJ on air, absent if unknown. |
+| `new_hour` | Set on the first song of a new hour, e.g. `17`. Also on each previous/next song. |
+| `dj_blocks` | The DJs of the songs above: `presenter`, `start`, `end`, and the `first` and `last` position in their block. |
 | `songs_remaining` | Equal to the current position, since the countdown runs to 1. |
 | `total_songs` | Length of the full chart list (normally 2000). |
 
@@ -68,16 +72,18 @@ Configurable in the dashboard editor:
 - How many previous songs to show (0-20).
 - How many upcoming songs to show (0-20).
 - Whether to show the release year and the stijger/daler indicator.
+- Whether to show the time at the first song of a new hour.
+- Whether to show who presents each block.
 
 ## Where the data comes from
 
 Two sources, combined:
 
-- **NPO Radio 2's own live feed** (undocumented but public): the currently
-  playing song (and the 2 played just before it), its chart position, cover
-  art and timing. This is the authoritative, realtime source for "what's
-  playing right now", but it never looks ahead, so it can't say what's
-  coming up next, and it carries no song history.
+- **NPO Radio 2's own feeds** (undocumented but public): the broadcast
+  schedule with every position's planned time, title, artist and cover art,
+  the live "now playing" feed, and who presents when. The live feed only
+  measures how far the broadcast runs ahead of or behind schedule. If it
+  freezes or drops out, the countdown carries on from the schedule.
 - **[top2k.nl](https://www.top2k.nl/)** (a fan site, not an official NPO
   source): its full yearly list, refetched once a day and cached, gives
   each song's `song_id`; its own `/api/song/{id}` endpoint (a real JSON API,
@@ -86,12 +92,9 @@ Two sources, combined:
   every displayed song, not only the current one. Per-song results are
   cached for the life of the Home Assistant process, so this stays to
   roughly one new request per song that enters the displayed window, not
-  one per 30-second poll. Upcoming songs (not yet played) get their
-  title/artist/year/trend entirely from this source, since NPO's own feed
-  never looks ahead; this assumes the countdown plays strictly in
-  descending order, which is how it's actually broadcast.
+  one per 30-second poll. It also has the cover for the few
+  songs NPO has none for.
 
 If top2k.nl is ever redesigned and this integration's parsing of its list
-page breaks, only the release year and the upcoming-songs list are
-affected, the live position, cover art, and current/previous song (without
-trend) keep working independently via NPO's own feed.
+page breaks, only the release year, the trend and those few covers are
+missing. Everything else comes from NPO.

@@ -48,9 +48,8 @@ class ScheduleCache:
     def sorted_by_broadcast_time(self) -> list[ScheduleEntry]:
         return self._sorted
 
-    async def async_ensure_fresh(self) -> None:
+    async def async_ensure_fresh(self, current_year: int) -> None:
         now = dt_util.utcnow()
-        current_year = dt_util.now().year
         if (
             self._fetched_at is not None
             and self._fetched_year == current_year

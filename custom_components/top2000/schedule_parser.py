@@ -18,6 +18,12 @@ class ScheduleEntry:
     broadcast_at: datetime
 
 
+def clean_title(title: str) -> str:
+    """Drops NPO's "(Albumversie)" label. Labels that name a different
+    recording, such as "(Live)", stay."""
+    return title.replace(" (Albumversie)", "").replace(" Albumversie)", ")").strip()
+
+
 def parse_schedule(payload: dict) -> dict[int, ScheduleEntry]:
     entries: dict[int, ScheduleEntry] = {}
     for raw in payload.get("positions") or []:
@@ -33,7 +39,7 @@ def parse_schedule(payload: dict) -> dict[int, ScheduleEntry]:
             continue
         entries[position] = ScheduleEntry(
             position=position,
-            title=title,
+            title=clean_title(title),
             artist=artist,
             cover_url=track.get("coverUrl"),
             broadcast_at=datetime.fromtimestamp(broadcast_ms / 1000, tz=timezone.utc),
