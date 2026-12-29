@@ -91,7 +91,7 @@ function mk(tag, cls, text) {
 }
 
 const TREND_CLASS = { stijger: 'up', daler: 'down', gelijk: 'same', nieuw: 'new', terug: 'new' };
-const TREND_LABEL = { stijger: '▲', daler: '▼', gelijk: '=', nieuw: 'NIEUW', terug: 'TERUG' };
+const TREND_LABEL = { stijger: '▲', daler: '▼', gelijk: 'Gelijk', nieuw: 'Nieuw', terug: 'Terug' };
 
 // The date in the Netherlands, wherever the dashboard is being viewed.
 function amsterdamDate(now) {
@@ -200,7 +200,7 @@ function mergeWithDefaults(config) {
     show_year: config?.show_year !== false,
     show_trend: config?.show_trend !== false,
     show_hour: config?.show_hour !== false,
-    show_dj: config?.show_dj !== false,
+    show_dj: config?.show_dj === true,
     reverse_order: config?.reverse_order === true,
     layout: config?.layout === 'split' ? 'split' : 'single',
     current_layout: config?.current_layout === 'vertical' ? 'vertical' : 'horizontal',
@@ -506,7 +506,7 @@ class Top2000CardEditor extends HTMLElement {
       )
     );
     showGroup.appendChild(
-      this._mkToggleRow('Dj tonen', c.show_dj !== false, null, (val) => this._fire({ ...c, show_dj: val }))
+      this._mkToggleRow('Dj tonen', c.show_dj === true, null, (val) => this._fire({ ...c, show_dj: val }))
     );
     this._root.appendChild(showGroup);
   }

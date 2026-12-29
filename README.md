@@ -73,7 +73,7 @@ Configurable in the dashboard editor:
 - How many upcoming songs to show (0-20).
 - Whether to show the release year and the stijger/daler indicator.
 - Whether to show the time at the first song of a new hour.
-- Whether to show who presents each block.
+- Whether to show who presents each block (off by default).
 
 ## Where the data comes from
 
